@@ -1,5 +1,5 @@
 import { ActivityManager } from '../gameplay/ActivityManager';
-import { ActivityDef, LANDMARKS, LandmarkCoord } from '../types';
+import { ActivityDef, LANDMARKS, LandmarkCoord, PIT_STOPS } from '../types';
 import { CarPhysics } from '../vehicle/CarPhysics';
 import { WorldMapData } from '../world/MapDataLoader';
 
@@ -118,6 +118,19 @@ export class WorldMapModal {
       })
       .join('');
 
+    const pitHtml = PIT_STOPS.map(
+      (pit) => `
+      <button class="map-item" data-pit="${pit.id}">
+        <span class="map-dot" style="background:${pit.color};border-radius:2px;transform:rotate(45deg)"></span>
+        <span class="map-item-text">
+          <strong>${pit.name}</strong>
+          <small>${pit.subtitle}</small>
+        </span>
+        <span class="map-item-cta">NOS</span>
+      </button>
+    `
+    ).join('');
+
     const totalStars = this.activities.progression.getTotalStars();
     const maxStars = this.activities.progression.getMaxStars(this.activities.activities);
 
@@ -125,6 +138,8 @@ export class WorldMapModal {
       <div class="map-progress-banner">★ ${totalStars}/${maxStars} STARS  •  ${LANDMARKS.length} LANDMARKS  •  ${this.activities.activities.length} EVENTS</div>
       <div class="map-section-title">LANDMARKS (FAST TRAVEL)</div>
       ${lmHtml}
+      <div class="map-section-title" style="margin-top:14px">PIT-STOPS (100% NOS REFILL)</div>
+      ${pitHtml}
       <div class="map-section-title" style="margin-top:14px">HORIZON EVENTS &amp; LEADERBOARDS</div>
       ${actHtml}
     `;
@@ -135,6 +150,16 @@ export class WorldMapModal {
         if (lm) {
           this.close();
           this.onFastTravel(lm.x, lm.z, lm.name);
+        }
+      });
+    });
+
+    this.sidebar.querySelectorAll<HTMLButtonElement>('[data-pit]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const pit = PIT_STOPS.find((p) => p.id === btn.dataset.pit);
+        if (pit) {
+          this.close();
+          this.onFastTravel(pit.x, pit.z, pit.name);
         }
       });
     });
@@ -197,6 +222,14 @@ export class WorldMapModal {
       this.close();
       this.onFastTravel(hitLm.x, hitLm.z, hitLm.name);
       return;
+    }
+
+    for (const pit of PIT_STOPS) {
+      if (Math.hypot(pit.x - wx, pit.z - wz) < 100) {
+        this.close();
+        this.onFastTravel(pit.x, pit.z, pit.name);
+        return;
+      }
     }
 
     for (const act of this.activities.activities) {
@@ -319,6 +352,25 @@ export class WorldMapModal {
       ctx.fillRect(lx + 11, ly - 13, tw + 12, 26);
       ctx.fillStyle = '#ffffff';
       ctx.fillText(lm.name, lx + 17, ly + 1);
+    }
+
+    // Pit-Stop diamonds
+    for (const pit of PIT_STOPS) {
+      const [px, py] = this.worldToCanvas(pit.x, pit.z, w, h);
+      ctx.save();
+      ctx.translate(px, py);
+      ctx.rotate(Math.PI / 4);
+      ctx.fillStyle = pit.color;
+      ctx.fillRect(-9, -9, 18, 18);
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 2.5;
+      ctx.strokeRect(-9, -9, 18, 18);
+      ctx.restore();
+      ctx.fillStyle = 'rgba(9, 14, 26, 0.85)';
+      const tw = ctx.measureText(pit.brand).width;
+      ctx.fillRect(px + 14, py - 12, tw + 10, 24);
+      ctx.fillStyle = pit.color;
+      ctx.fillText(pit.brand, px + 19, py + 1);
     }
 
     // Player car marker

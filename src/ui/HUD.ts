@@ -16,6 +16,7 @@ export interface HudCallbacks {
   onToggleAudio: () => void;
   onStartNearbyRace: () => void;
   onToggleTouch: () => void;
+  onTogglePhoto: () => void;
 }
 
 export class HUD {
@@ -70,6 +71,9 @@ export class HUD {
             <span><b>WASD</b> Drive</span>
             <span><b>SPACE</b> Drift</span>
             <span><b>SHIFT</b> Nitro</span>
+            <span><b>MOUSE</b> Drag / Wheel Cam</span>
+            <span><b>V</b> Free Look</span>
+            <span><b>P</b> Photo</span>
             <span><b>G</b> Car</span>
             <span><b>T</b> Time</span>
             <span><b>Y</b> Weather</span>
@@ -115,7 +119,8 @@ export class HUD {
         <div class="top-right-drawer">
           <button class="hud-btn" data-act="time" title="Time of Day (T)">T Sunset</button>
           <button class="hud-btn" data-act="weather" title="Weather (Y)">Y Clear</button>
-          <button class="hud-btn" data-act="cam" title="Camera (C)">C Chase</button>
+          <button class="hud-btn" data-act="cam" title="Camera Mode (C) • Mouse Drag/Wheel to Orbit, Double-Click Reset, V Free-Look">C Chase</button>
+          <button class="hud-btn" data-act="photo" title="Photo Mode (P)">P Photo</button>
           <button class="hud-btn" data-act="audio" title="Toggle Audio (N)">N SFX</button>
           <button class="hud-btn" data-act="touch" title="Toggle Touch Controls">Touch On</button>
           <span class="fps-badge">60 FPS</span>
@@ -193,6 +198,10 @@ export class HUD {
     this.timeBtn.addEventListener('click', () => cb.onCycleTime());
     this.weatherBtn.addEventListener('click', () => cb.onCycleWeather());
     this.camBtn.addEventListener('click', () => cb.onCycleCamera());
+    this.root.querySelector('[data-act="photo"]')!.addEventListener('click', () => {
+      this.closeMenuDrawer();
+      cb.onTogglePhoto();
+    });
     this.root.querySelector('[data-act="map"]')!.addEventListener('click', () => {
       this.closeMenuDrawer();
       cb.onToggleMap();

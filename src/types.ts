@@ -202,8 +202,8 @@ export function createLandmarkCoords(): LandmarkCoord[] {
       id: 'lrt-ioi',
       name: 'LRT IOI Puchong Jaya',
       subtitle: 'Sri Petaling Line Elevated Station',
-      lat: 3.0481,
-      lon: 101.6209,
+      lat: 3.04802,
+      lon: 101.62104,
       color: '#22d3ee',
     },
     {
@@ -242,8 +242,8 @@ export function createLandmarkCoords(): LandmarkCoord[] {
       id: 'lrt-pbp',
       name: 'LRT Pusat Bandar Puchong',
       subtitle: 'Southern LDP Transit Station',
-      lat: 3.0332,
-      lon: 101.6160,
+      lat: 3.03316,
+      lon: 101.61608,
       color: '#22d3ee',
     },
     {
@@ -270,6 +270,14 @@ export function createLandmarkCoords(): LandmarkCoord[] {
       lon: 101.62269,
       color: '#facc15',
     },
+    {
+      id: 'ldp-toll-plaza',
+      name: 'Plaza Tol LDP (E11)',
+      subtitle: "Multi-Lane Touch 'n Go / SmartTAG / RFID",
+      lat: 3.05346,
+      lon: 101.62149,
+      color: '#34d399',
+    },
   ];
   return defs.map((d) => {
     const [x, z] = latLonToWorld(d.lat, d.lon);
@@ -279,12 +287,52 @@ export function createLandmarkCoords(): LandmarkCoord[] {
 
 export const LANDMARKS: LandmarkCoord[] = createLandmarkCoords();
 
+export const SHOWROOM_PAD = {
+  x: -95,
+  z: 210,
+  heading: 0.35,
+};
+
+export interface PitStopDef {
+  id: string;
+  name: string;
+  brand: 'PETRONAS' | 'SHELL';
+  subtitle: string;
+  x: number;
+  z: number;
+  rotY: number;
+  color: string;
+}
+
+export const PIT_STOPS: PitStopDef[] = [
+  {
+    id: 'pit-petronas',
+    name: 'Petronas Pit-Stop',
+    brand: 'PETRONAS',
+    subtitle: 'Drive-Through 100% NOS Refill',
+    x: 95,
+    z: -200,
+    rotY: -0.22,
+    color: '#00a19c',
+  },
+  {
+    id: 'pit-shell',
+    name: 'Shell Pit-Stop',
+    brand: 'SHELL',
+    subtitle: 'Drive-Through 100% NOS Refill',
+    x: -184,
+    z: 520,
+    rotY: 0.18,
+    color: '#facc15',
+  },
+];
+
 export const CAR_SPECS: CarSpec[] = [
   {
     id: 'myvi-king-gt',
     name: 'Perodua Myvi GT',
     category: 'MALAYSIAN KING HATCH',
-    color: 0xfacc15,
+    color: 0xf4f6f9,
     accentColor: 0x18181b,
     maxSpeedKmh: 242,
     accel: 29.5,
@@ -294,11 +342,11 @@ export const CAR_SPECS: CarSpec[] = [
     turnRate: 3.05,
     length: 3.89,
     width: 1.76,
-    height: 1.48,
+    height: 1.50,
     nitroPower: 16.5,
     bodyStyle: 'hatch',
     priceCr: 0,
-    plateText: 'KING 1',
+    plateText: 'PRK 6118',
   },
   {
     id: 'satria-neo-r3',
@@ -403,12 +451,13 @@ export const CAR_SPECS: CarSpec[] = [
 ];
 
 export const PAINT_SWATCHES: Array<{ name: string; hex: number }> = [
+  { name: 'Pearl White', hex: 0xf4f6f9 },
+  { name: 'Electric Blue', hex: 0x0284c7 },
   { name: 'Puchong Blue', hex: 0x1d6ff2 },
   { name: 'Satria Red', hex: 0xe62e2d },
   { name: 'Myvi King', hex: 0xfacc15 },
   { name: 'Petronas Green', hex: 0x10b981 },
   { name: 'Horizon Orange', hex: 0xff6a14 },
-  { name: 'Pearl White', hex: 0xf1f5f9 },
   { name: 'Midnight Purple', hex: 0x7c3aed },
   { name: 'Stealth Matte', hex: 0x27272a },
 ];

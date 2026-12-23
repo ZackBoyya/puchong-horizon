@@ -4,8 +4,10 @@ import {
   LANDMARKS,
   MapData,
   NearestRoadResult,
+  PIT_STOPS,
   RoadClass,
   RoadWay,
+  SHOWROOM_PAD,
   SpawnPoint,
 } from '../types';
 
@@ -207,11 +209,10 @@ export function isInsideLandmarkExclusion(x: number, z: number): boolean {
     { id: 'ioi-mall', radius: 98 },
     { id: 'ioi-boulevard', radius: 52 },
     { id: 'setiawalk', radius: 66 },
-    { id: 'lrt-ioi', radius: 20 },
-    { id: 'lrt-pbp', radius: 20 },
     { id: 'lotus-puchong', radius: 52 },
     { id: 'skypod-binary', radius: 48 },
     { id: 'casa-square', radius: 40 },
+    { id: 'ldp-toll-plaza', radius: 34 },
   ];
   for (const zone of zones) {
     const lm = LANDMARKS.find((l) => l.id === zone.id);
@@ -220,6 +221,39 @@ export function isInsideLandmarkExclusion(x: number, z: number): boolean {
       return true;
     }
   }
+
+  // Oriented bounding box exclusions for the 86m-long elevated LRT stations
+  const obbStations: Array<{ id: string; rotY: number; halfW: number; halfL: number }> = [
+    { id: 'lrt-ioi', rotY: -0.488, halfW: 18, halfL: 50 },
+    { id: 'lrt-pbp', rotY: -0.416, halfW: 18, halfL: 50 },
+  ];
+  for (const st of obbStations) {
+    const lm = LANDMARKS.find((l) => l.id === st.id);
+    if (!lm) continue;
+    const dx = x - lm.x;
+    const dz = z - lm.z;
+    const cos = Math.cos(st.rotY);
+    const sin = Math.sin(st.rotY);
+    // Inverse of localToWorld (lx * cos + lz * sin, -lx * sin + lz * cos)
+    const localX = dx * cos - dz * sin;
+    const localZ = dx * sin + dz * cos;
+    if (Math.abs(localX) < st.halfW && Math.abs(localZ) < st.halfL) {
+      return true;
+    }
+  }
+
+  // Clear dedicated Showroom Turntable Pad
+  if (Math.hypot(x - SHOWROOM_PAD.x, z - SHOWROOM_PAD.z) < 22) {
+    return true;
+  }
+
+  // Clear Petronas & Shell Pit-Stop parcels
+  for (const pit of PIT_STOPS) {
+    if (Math.hypot(x - pit.x, z - pit.z) < 22) {
+      return true;
+    }
+  }
+
   return false;
 }
 

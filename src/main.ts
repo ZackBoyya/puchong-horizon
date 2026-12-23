@@ -3,17 +3,19 @@ import './styles.css';
 import { ActivityManager } from './gameplay/ActivityManager';
 import { AudioEngine } from './gameplay/AudioEngine';
 import { ProgressionManager } from './gameplay/ProgressionManager';
+import { PropManager } from './gameplay/PropManager';
 import { TrafficManager } from './gameplay/TrafficManager';
-import { CarSpec } from './types';
+import { CarSpec, SHOWROOM_PAD } from './types';
 import { GarageModal } from './ui/GarageModal';
 import { HUD } from './ui/HUD';
 import { Minimap } from './ui/Minimap';
+import { PhotoModeController } from './ui/PhotoModeController';
 import { TouchControls } from './ui/TouchControls';
 import { WorldMapModal } from './ui/WorldMapModal';
 import { CameraController } from './vehicle/CameraController';
 import { buildCarModel, CarMeshRig } from './vehicle/CarModels';
 import { applyCustomization, CarInput, CarPhysics } from './vehicle/CarPhysics';
-import { ParticleSystem } from './vehicle/Particles';
+import { ParticleSystem, SkidMarkSystem } from './vehicle/Particles';
 import { EnvironmentManager } from './world/EnvironmentManager';
 import { buildLandmarks } from './world/LandmarksBuilder';
 import { loadMapData } from './world/MapDataLoader';
@@ -58,15 +60,25 @@ async function bootstrap(): Promise<void> {
     env.sunLight.shadow.mapSize.set(1024, 1024);
   }
   const particles = new ParticleSystem(scene);
+  const skidMarks = new SkidMarkSystem(scene);
   const traffic = new TrafficManager(scene, mapData, 36);
+  const props = new PropManager(scene, mapData);
   const progression = new ProgressionManager();
   const activities = new ActivityManager(scene, mapData, progression);
   const audio = new AudioEngine();
   const camCtrl = new CameraController(camera, canvas);
+  camCtrl.onPointerLockChange = (locked) => {
+    hud.showToast({
+      title: locked ? 'MOUSE LOOK ON' : 'MOUSE LOOK OFF',
+      subtitle: locked ? 'Move mouse freely • Esc or V to exit' : 'Drag & scroll to move camera',
+      accent: locked ? '#38bdf8' : '#94a3b8',
+    });
+  };
 
   // Player vehicle (restored from ProgressionManager!)
   const initialBase = progression.getSelectedCarSpec();
   const initialCustom = progression.getCustomization(initialBase.id);
+  audio.setEngineProfile(initialBase.bodyStyle);
   const physics = new CarPhysics(applyCustomization(initialBase, initialCustom), mapData);
   const spawn = mapData.findBestSpawnPoint();
   physics.teleport(spawn.x, spawn.y, spawn.z, spawn.heading);
@@ -121,7 +133,52 @@ async function bootstrap(): Promise<void> {
     carRig = buildCarModel(baseSpec, custom, { enableSpotlights: true });
     scene.add(carRig.root);
     physics.setSpec(tuned);
+    audio.setEngineProfile(baseSpec.bodyStyle);
     hud.setCarBadge(baseSpec, custom);
+  };
+
+  let savedRoadPose: { x: number; y: number; z: number; heading: number } | null = null;
+  const moveToShowroomPad = () => {
+    savedRoadPose = { x: physics.x, y: physics.y, z: physics.z, heading: physics.heading };
+    const padY = mapData.getTerrainHeight(SHOWROOM_PAD.x, SHOWROOM_PAD.z) + 0.04;
+    physics.teleport(SHOWROOM_PAD.x, padY, SHOWROOM_PAD.z, SHOWROOM_PAD.heading);
+    world.updateCulling(physics.x, physics.z);
+    camCtrl.snapTo(physics);
+  };
+  const restoreFromShowroomPad = () => {
+    if (!savedRoadPose) return;
+    const pose = savedRoadPose;
+    savedRoadPose = null;
+    physics.teleport(pose.x, pose.y, pose.z, pose.heading);
+    world.updateCulling(physics.x, physics.z);
+    camCtrl.snapTo(physics);
+  };
+  const toggleGarage = () => {
+    camCtrl.exitPointerLock();
+    photoMode.close();
+    worldMap.close();
+    if (garage.isOpen) {
+      garage.close();
+    } else {
+      moveToShowroomPad();
+      garage.open();
+    }
+  };
+  const toggleWorldMap = () => {
+    camCtrl.exitPointerLock();
+    photoMode.close();
+    if (garage.isOpen) {
+      garage.close(false); // restore real road pose BEFORE map opens so Fast Travel can never be overwritten
+    }
+    worldMap.toggle(physics);
+  };
+
+  const previewPlayerCar = (baseSpec: CarSpec) => {
+    const custom = progression.getCustomization(baseSpec.id);
+    scene.remove(carRig.root);
+    carRig.dispose();
+    carRig = buildCarModel(baseSpec, custom, { enableSpotlights: true });
+    scene.add(carRig.root);
   };
 
   const minimap = new Minimap(mapData);
@@ -148,15 +205,26 @@ async function bootstrap(): Promise<void> {
         accent: '#fb923c',
       });
     },
+    (spec) => previewPlayerCar(spec),
+    () => {
+      applyPlayerCar(progression.getSelectedCarSpec());
+      restoreFromShowroomPad();
+    },
+    (dx, dy) => camCtrl.rotateShowroom(dx, dy),
+    (deltaY) => camCtrl.applyZoomDelta(deltaY),
     (title, subtitle, accent) => hud.showToast({ title, subtitle, accent })
   );
 
+  const photoMode = new PhotoModeController(camera, canvas, {
+    onCycleTime: () => hud.setTimeLabel(env.cycleTimeOfDay()),
+    onCycleWeather: () => hud.setWeatherLabel(env.cycleWeather()),
+    renderNow: () => renderer.render(scene, camera),
+    onToast: (title, subtitle, accent) => hud.showToast({ title, subtitle, accent }),
+  });
+
   const hud = new HUD(hudRoot, minimap, {
     onStartDrive: startDrive,
-    onOpenGarage: () => {
-      worldMap.close();
-      garage.toggle();
-    },
+    onOpenGarage: toggleGarage,
     onExitRace: () => {
       activities.cancelRace();
       hud.showToast({ title: 'RACE EXITED', subtitle: 'Back to Free Roam', accent: '#94a3b8' });
@@ -164,10 +232,7 @@ async function bootstrap(): Promise<void> {
     onCycleTime: () => hud.setTimeLabel(env.cycleTimeOfDay()),
     onCycleWeather: () => hud.setWeatherLabel(env.cycleWeather()),
     onCycleCamera: () => hud.setCameraLabel(camCtrl.cycleMode()),
-    onToggleMap: () => {
-      garage.close();
-      worldMap.toggle(physics);
-    },
+    onToggleMap: toggleWorldMap,
     onResetRoad: () => {
       const pose = mapData.getNearestRoadPose(physics.x, physics.z);
       physics.teleport(pose.x, pose.y, pose.z, pose.heading);
@@ -186,11 +251,20 @@ async function bootstrap(): Promise<void> {
       const on = touchControls.toggle();
       hud.setTouchLabel(on);
     },
+    onTogglePhoto: () => {
+      if (!started) startDrive();
+      camCtrl.exitPointerLock();
+      worldMap.close();
+      if (garage.isOpen) garage.close(false);
+      photoMode.toggle(physics);
+    },
   });
   // Append AFTER new HUD(...) so HUD innerHTML setup does not clear these nodes
   hudRoot.appendChild(touchControls.el);
   hudRoot.appendChild(worldMap.el);
   hudRoot.appendChild(garage.el);
+  hudRoot.appendChild(photoMode.el);
+  hudRoot.appendChild(photoMode.flashEl);
 
   hud.setCarBadge(initialBase, initialCustom);
   hud.setTimeLabel(env.timeOfDay);
@@ -212,26 +286,32 @@ async function bootstrap(): Promise<void> {
         startDrive();
       }
       if (code === 'KeyG') {
+        toggleGarage();
+      } else if (code === 'KeyP' && started) {
+        camCtrl.exitPointerLock();
         worldMap.close();
-        garage.toggle();
+        if (garage.isOpen) garage.close(false);
+        photoMode.toggle(physics);
+      } else if (code === 'KeyV' && started && !worldMap.isOpen && !garage.isOpen && !photoMode.isOpen) {
+        camCtrl.togglePointerLock();
       } else if (code === 'KeyT') hud.setTimeLabel(env.cycleTimeOfDay());
       else if (code === 'KeyY') hud.setWeatherLabel(env.cycleWeather());
-      else if (code === 'KeyC') hud.setCameraLabel(camCtrl.cycleMode());
+      else if (code === 'KeyC' && !photoMode.isOpen) hud.setCameraLabel(camCtrl.cycleMode());
       else if (code === 'KeyM') {
-        garage.close();
-        worldMap.toggle(physics);
+        toggleWorldMap();
       } else if (code === 'KeyL') {
         const autoOn = env.nightFactor > 0.3;
         headlightsManualOverride = headlightsManualOverride === null ? !autoOn : !headlightsManualOverride;
       } else if (code === 'KeyN') hud.setMuted(audio.toggleMute());
-      else if (code === 'KeyR') {
+      else if (code === 'KeyR' && !photoMode.isOpen && !garage.isOpen) {
         const pose = mapData.getNearestRoadPose(physics.x, physics.z);
         physics.teleport(pose.x, pose.y, pose.z, pose.heading);
         camCtrl.snapTo(physics);
-      } else if (code === 'KeyE' && activities.nearbyRace) {
+      } else if (code === 'KeyE' && activities.nearbyRace && !photoMode.isOpen) {
         startRaceById(activities.nearbyRace.id);
       } else if (code === 'Escape') {
-        if (garage.isOpen) garage.close();
+        if (photoMode.isOpen) photoMode.close();
+        else if (garage.isOpen) garage.close();
         else if (worldMap.isOpen) worldMap.close();
       }
     }
@@ -244,12 +324,22 @@ async function bootstrap(): Promise<void> {
   let prevTime = performance.now();
   let fpsSmooth = 60;
   const worldWheelPos = new THREE.Vector3();
+  const worldWheelRight = new THREE.Vector3();
+  const yAxis = new THREE.Vector3(0, 1, 0);
 
   const animate = (now: number) => {
     requestAnimationFrame(animate);
     const dt = Math.min(0.05, (now - prevTime) / 1000);
     prevTime = now;
     fpsSmooth += (1 / Math.max(0.001, dt) - fpsSmooth) * 0.08;
+
+    // Photo Mode freezes simulation while letting you orbit & tweak lighting/filters
+    if (photoMode.isOpen) {
+      env.update(0, physics.x, physics.y, physics.z);
+      photoMode.update(dt, physics);
+      renderer.render(scene, camera);
+      return;
+    }
 
     const modalBlocking = !started || worldMap.isOpen || garage.isOpen;
     touchControls.setHiddenForModal(modalBlocking);
@@ -287,11 +377,36 @@ async function bootstrap(): Promise<void> {
     const headlightsOn = headlightsManualOverride !== null ? headlightsManualOverride : env.nightFactor > 0.3;
     carRig.setLights(headlightsOn, physics.isBraking, physics.isReversing);
 
+    // Wall-scrape / impact friction sparks & sound
+    if (physics.hitImpact > 2.5) {
+      particles.spawnSparks(physics.x, physics.y + 0.55, physics.z, Math.min(18, Math.round(physics.hitImpact * 1.4)));
+      audio.playImpact(physics.hitImpact);
+    }
+
+    // Drift asphalt skid mark ribbons
+    const skidActive =
+      physics.onRoad &&
+      !physics.airborne &&
+      (physics.isDrifting || (input.handbrake && physics.speedKmh > 25));
+    if (carRig.rearWheelOffsets.length >= 2) {
+      worldWheelPos.copy(carRig.rearWheelOffsets[0]).applyAxisAngle(yAxis, physics.heading);
+      worldWheelRight.copy(carRig.rearWheelOffsets[1]).applyAxisAngle(yAxis, physics.heading);
+      skidMarks.emitWheelPair(
+        physics.x + worldWheelPos.x,
+        physics.y,
+        physics.z + worldWheelPos.z,
+        physics.x + worldWheelRight.x,
+        physics.y,
+        physics.z + worldWheelRight.z,
+        skidActive
+      );
+    }
+
     // Drift tire smoke & off-road dust
     if (physics.isDrifting || (!physics.onRoad && physics.speedKmh > 25)) {
       const dust = !physics.onRoad;
       for (const roff of carRig.rearWheelOffsets) {
-        worldWheelPos.copy(roff).applyAxisAngle(new THREE.Vector3(0, 1, 0), physics.heading);
+        worldWheelPos.copy(roff).applyAxisAngle(yAxis, physics.heading);
         particles.spawn(
           physics.x + worldWheelPos.x,
           physics.y + 0.18,
@@ -310,7 +425,7 @@ async function bootstrap(): Promise<void> {
     // Nitro exhaust flames
     if (physics.isNitroActive) {
       for (const ex of carRig.exhaustOffsets) {
-        worldWheelPos.copy(ex).applyAxisAngle(new THREE.Vector3(0, 1, 0), physics.heading);
+        worldWheelPos.copy(ex).applyAxisAngle(yAxis, physics.heading);
         particles.spawn(
           physics.x + worldWheelPos.x,
           physics.y + worldWheelPos.y,
@@ -335,6 +450,25 @@ async function bootstrap(): Promise<void> {
       hud.showToast({ title: 'NEAR MISS!', subtitle: '+500 SKILL', accent: '#facc15' });
     });
 
+    props.update(
+      dt,
+      physics,
+      (x, y, z) => {
+        activities.addSkill('WRECKAGE', 250);
+        particles.spawnSparks(x, y, z, 6);
+        audio.playWreckage();
+      },
+      (pit) => {
+        progression.addRewards(250, 100);
+        audio.playRefill();
+        hud.showToast({
+          title: `${pit.brand} PIT-STOP`,
+          subtitle: '100% NOS REFILLED • +250 CR • +100 XP',
+          accent: pit.color,
+        });
+      }
+    );
+
     activities.update(
       dt,
       physics,
@@ -347,10 +481,13 @@ async function bootstrap(): Promise<void> {
       input.throttle,
       physics.isDrifting ? Math.min(1, Math.abs(physics.lateralSpeed) / 10) : 0,
       physics.isNitroActive,
-      env.weather === 'rain'
+      env.weather === 'rain',
+      physics.gear
     );
 
-    if (!started) {
+    if (garage.isOpen) {
+      camCtrl.update(dt, physics, undefined, true);
+    } else if (!started) {
       splashAngle += dt * 0.18;
       camCtrl.update(dt, physics, splashAngle);
     } else {

@@ -1,6 +1,6 @@
 import { ActivityManager } from '../gameplay/ActivityManager';
 import { TrafficManager } from '../gameplay/TrafficManager';
-import { LANDMARKS } from '../types';
+import { LANDMARKS, PIT_STOPS } from '../types';
 import { CarPhysics } from '../vehicle/CarPhysics';
 import { WorldMapData } from '../world/MapDataLoader';
 
@@ -214,6 +214,21 @@ export class Minimap {
       const lz = (lm.z - car.z) * s;
       ctx.fillStyle = lm.color;
       ctx.fillRect(lx - 4, lz - 4, 8, 8);
+    }
+
+    // Pit-Stop fuel/NOS icons
+    for (const pit of PIT_STOPS) {
+      const px = (pit.x - car.x) * s;
+      const pz = (pit.z - car.z) * s;
+      ctx.save();
+      ctx.translate(px, pz);
+      ctx.rotate(Math.PI / 4);
+      ctx.fillStyle = pit.color;
+      ctx.fillRect(-5.5, -5.5, 11, 11);
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = 1.6;
+      ctx.strokeRect(-5.5, -5.5, 11, 11);
+      ctx.restore();
     }
 
     ctx.restore();

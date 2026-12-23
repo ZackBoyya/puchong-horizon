@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { LANDMARKS, latLonToWorld } from '../types';
+import { LANDMARKS, latLonToWorld, PIT_STOPS, SHOWROOM_PAD } from '../types';
 import { WorldMapData } from './MapDataLoader';
 import {
   createBillboardTexture,
@@ -21,6 +21,9 @@ interface TrainTrack {
   cars: THREE.Group[];
   progress: number;
   dir: number;
+  stationTs: number[];
+  dwellTimer: number;
+  lastStopIdx: number;
 }
 
 function mergeStaticGeoms(list: THREE.BufferGeometry[]): THREE.BufferGeometry | null {
@@ -52,21 +55,46 @@ function addGlowSign(
   emissiveColor: number,
   neonList: THREE.MeshStandardMaterial[],
   doubleSided = false
-): THREE.Mesh {
+): THREE.Object3D {
   const mat = new THREE.MeshStandardMaterial({
     map: tex,
     emissiveMap: tex,
     emissive: new THREE.Color(emissiveColor),
     emissiveIntensity: 0.9,
     roughness: 0.35,
-    side: doubleSided ? THREE.DoubleSide : THREE.FrontSide,
+    side: THREE.FrontSide,
   });
   neonList.push(mat);
-  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(w, h), mat);
-  mesh.position.set(x, y, z);
-  mesh.rotation.y = rotY;
-  parent.add(mesh);
-  return mesh;
+  if (!doubleSided) {
+    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(w, h), mat);
+    mesh.position.set(x, y, z);
+    mesh.rotation.y = rotY;
+    parent.add(mesh);
+    return mesh;
+  }
+
+  // Non-mirrored back-to-back double-sided sign with thin backing frame
+  const signGroup = new THREE.Group();
+  signGroup.position.set(x, y, z);
+  signGroup.rotation.y = rotY;
+
+  const frame = new THREE.Mesh(
+    new THREE.BoxGeometry(w + 0.16, h + 0.16, 0.15),
+    new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.65, metalness: 0.35 })
+  );
+  signGroup.add(frame);
+
+  const front = new THREE.Mesh(new THREE.PlaneGeometry(w, h), mat);
+  front.position.z = 0.09;
+  signGroup.add(front);
+
+  const back = new THREE.Mesh(new THREE.PlaneGeometry(w, h), mat);
+  back.position.z = -0.09;
+  back.rotation.y = Math.PI;
+  signGroup.add(back);
+
+  parent.add(signGroup);
+  return signGroup;
 }
 
 function addLocalBoxCollider(
@@ -509,68 +537,29 @@ export function buildLandmarks(mapData: WorldMapData): LandmarksHandle {
   }
 
   // ------------------------------------------------------------------
-  // 7. LRT STATIONS
-  // ------------------------------------------------------------------
-  const buildStation = (id: string, label: string) => {
-    const st = LANDMARKS.find((l) => l.id === id)!;
-    const g = new THREE.Group();
-    const baseY = getY(st.x, st.z);
-    const rotY = -0.14;
-    g.position.set(st.x, baseY, st.z);
-    g.rotation.y = rotY;
-
-    const platform = new THREE.Mesh(
-      new THREE.BoxGeometry(16, 2.2, 86),
-      new THREE.MeshStandardMaterial({ color: 0x9ca3af, roughness: 0.8 })
-    );
-    platform.position.set(0, 8.8, 0);
-    platform.castShadow = true;
-    g.add(platform);
-
-    const roof = new THREE.Mesh(
-      new THREE.CylinderGeometry(10.5, 10.5, 88, 12, 1, false, -Math.PI * 0.42, Math.PI * 0.84),
-      new THREE.MeshStandardMaterial({ color: 0x2563eb, metalness: 0.45, roughness: 0.3 })
-    );
-    roof.rotation.x = Math.PI / 2;
-    roof.rotation.z = Math.PI / 2;
-    roof.position.set(0, 11.2, 0);
-    roof.castShadow = true;
-    g.add(roof);
-
-    const pierMat = new THREE.MeshStandardMaterial({ color: 0x7b8591, roughness: 0.9 });
-    for (const pz of [-32, 0, 32]) {
-      const [wx, wz] = localToWorld(st.x, st.z, rotY, 0, pz);
-      const onRoad = mapData.roadIndex.isPointNearAnyRoad(wx, wz, 1.4);
-      if (onRoad) {
-        for (const sx of [-9.0, 9.0]) {
-          const pier = new THREE.Mesh(new THREE.CylinderGeometry(1.0, 1.2, 8.8, 8), pierMat);
-          pier.position.set(sx, 4.4, pz);
-          g.add(pier);
-          const [px, pzW] = localToWorld(st.x, st.z, rotY, sx, pz);
-          mapData.colliders.addPillar(px, pzW, 1.25, getY(px, pzW) - 2, baseY + 9.2);
-        }
-      } else {
-        const pier = new THREE.Mesh(new THREE.CylinderGeometry(1.4, 1.8, 8.8, 8), pierMat);
-        pier.position.set(0, 4.4, pz);
-        g.add(pier);
-        mapData.colliders.addPillar(wx, wz, 1.8, getY(wx, wz) - 2, baseY + 9.2);
-      }
-    }
-
-    const stSign = createBillboardTexture('LRT RAPIDKL', label, '#0f172a', '#ffffff', '#22d3ee');
-    addGlowSign(g, stSign, 30, 6.8, -10.2, 13, 0, -Math.PI / 2, 0xffffff, neonMaterials);
-    addGlowSign(g, stSign, 30, 6.8, 10.2, 13, 0, Math.PI / 2, 0xffffff, neonMaterials);
-
-    group.add(g);
-  };
-
-  buildStation('lrt-ioi', 'IOI PUCHONG JAYA');
-  buildStation('lrt-pbp', 'PUSAT BANDAR PUCHONG');
-
-  // ------------------------------------------------------------------
-  // 8. MERGED LRT SRI PETALING LINE VIADUCT (2 draw calls total!) + RAPIDKL TRAIN
+  // 7. OSM SRI PETALING LINE VIADUCT (built FIRST so stations snap dead-center!)
   // ------------------------------------------------------------------
   const trains: TrainTrack[] = [];
+  const sampleClosestOnCurve = (curve: THREE.CatmullRomCurve3, targetX: number, targetZ: number) => {
+    let bestT = 0.5;
+    let bestDist = Infinity;
+    const tmp = new THREE.Vector3();
+    for (let i = 0; i <= 200; i++) {
+      const t = i / 200;
+      curve.getPointAt(t, tmp);
+      const d = Math.hypot(tmp.x - targetX, tmp.z - targetZ);
+      if (d < bestDist) {
+        bestDist = d;
+        bestT = t;
+      }
+    }
+    const pt = curve.getPointAt(bestT);
+    const tan = curve.getTangentAt(bestT);
+    return { t: bestT, pt, rotY: Math.atan2(tan.x, tan.z) };
+  };
+
+  let railCurve: THREE.CatmullRomCurve3;
+  let railTotalLen = 0;
   {
     const rawRail = mapData.raw.rails[0]?.points ?? [];
     const bounds = mapData.raw.meta.bounds;
@@ -605,17 +594,17 @@ export function buildLandmarks(mapData: WorldMapData): LandmarksHandle {
       ];
     }
 
-    const curve = new THREE.CatmullRomCurve3(railPts);
-    const totalLen = curve.getLength();
+    railCurve = new THREE.CatmullRomCurve3(railPts);
+    railTotalLen = railCurve.getLength();
     const concreteGeoms: THREE.BufferGeometry[] = [];
     const railGeoms: THREE.BufferGeometry[] = [];
 
-    const segCount = Math.ceil(totalLen / 30);
+    const segCount = Math.ceil(railTotalLen / 30);
     for (let i = 0; i < segCount; i++) {
       const t0 = i / segCount;
       const t1 = (i + 1) / segCount;
-      const p0 = curve.getPointAt(t0);
-      const p1 = curve.getPointAt(t1);
+      const p0 = railCurve.getPointAt(t0);
+      const p1 = railCurve.getPointAt(t1);
       const mid = p0.clone().add(p1).multiplyScalar(0.5);
       const segLen = p0.distanceTo(p1);
       const ang = Math.atan2(p1.x - p0.x, p1.z - p0.z);
@@ -683,8 +672,119 @@ export function buildLandmarks(mapData: WorldMapData): LandmarksHandle {
         )
       );
     }
+  }
 
-    // Animated 6-car RapidKL LRT train
+  // ------------------------------------------------------------------
+  // 8. LRT STATIONS (snapped dead-center onto OSM viaduct with dwell stops!)
+  // ------------------------------------------------------------------
+  const stationTs: number[] = [];
+  const buildStation = (id: string, label: string) => {
+    const st = LANDMARKS.find((l) => l.id === id)!;
+    const snap = sampleClosestOnCurve(railCurve, st.x, st.z);
+    stationTs.push(snap.t);
+    const sx0 = snap.pt.x;
+    const sz0 = snap.pt.z;
+    const deckY = snap.pt.y;
+    const rotY = snap.rotY;
+
+    const g = new THREE.Group();
+    g.position.set(sx0, 0, sz0);
+    g.rotation.y = rotY;
+
+    // Under-track concourse slab (below train bed so train runs cleanly through)
+    const platMat = new THREE.MeshStandardMaterial({ color: 0x9ca3af, roughness: 0.8 });
+    const underSlab = new THREE.Mesh(new THREE.BoxGeometry(16.4, 1.5, 86), platMat);
+    underSlab.position.set(0, deckY - 0.35, 0);
+    underSlab.castShadow = true;
+    g.add(underSlab);
+
+    // Side passenger platforms flanking the central train track
+    for (const side of [-1, 1]) {
+      const sidePlat = new THREE.Mesh(new THREE.BoxGeometry(4.6, 1.4, 84), platMat);
+      sidePlat.position.set(side * 5.8, deckY + 1.1, 0);
+      sidePlat.castShadow = true;
+      g.add(sidePlat);
+    }
+
+    // Arched RapidKL canopy roof: open-ended, rotated upright along Z arching UP (+Y)
+    const roofGeo = new THREE.CylinderGeometry(9.4, 9.4, 88, 16, 1, true, -Math.PI * 0.44, Math.PI * 0.88);
+    roofGeo.rotateX(-Math.PI / 2);
+    const roof = new THREE.Mesh(
+      roofGeo,
+      new THREE.MeshStandardMaterial({
+        color: 0x2563eb,
+        metalness: 0.45,
+        roughness: 0.32,
+        side: THREE.DoubleSide,
+      })
+    );
+    roof.position.set(0, deckY + 2.0, 0);
+    roof.castShadow = true;
+    g.add(roof);
+
+    // Slim steel canopy support posts from side platform deck (deckY + 1.8) into arch interior (~deckY + 7.53)
+    const postMat = new THREE.MeshStandardMaterial({ color: 0x475569, metalness: 0.65, roughness: 0.4 });
+    const postGeo = new THREE.CylinderGeometry(0.24, 0.28, 5.9, 8);
+    for (const sx of [-7.6, 7.6]) {
+      for (const pz of [-34, -17, 0, 17, 34]) {
+        const post = new THREE.Mesh(postGeo, postMat);
+        post.position.set(sx, deckY + 4.75, pz);
+        g.add(post);
+      }
+    }
+
+    // Solid station piers stepped cleanly off any road lane
+    const pierMat = new THREE.MeshStandardMaterial({ color: 0x7b8591, roughness: 0.9 });
+    const findClearPierX = (pz: number, dir: -1 | 1): number => {
+      for (let off = 9.0; off <= 19.5; off += 1.5) {
+        const [px, pzW] = localToWorld(sx0, sz0, rotY, off * dir, pz);
+        if (!mapData.roadIndex.isPointNearAnyRoad(px, pzW, 1.3)) {
+          return off * dir;
+        }
+      }
+      return 12.0 * dir;
+    };
+
+    for (const pz of [-32, 0, 32]) {
+      const [wx, wz] = localToWorld(sx0, sz0, rotY, 0, pz);
+      const onRoad = mapData.roadIndex.isPointNearAnyRoad(wx, wz, 1.4);
+      if (onRoad) {
+        const leftX = findClearPierX(pz, -1);
+        const rightX = findClearPierX(pz, 1);
+        const beam = new THREE.Mesh(new THREE.BoxGeometry(rightX - leftX + 2.4, 1.15, 1.8), pierMat);
+        beam.position.set((leftX + rightX) * 0.5, deckY - 1.4, pz);
+        g.add(beam);
+        for (const sx of [leftX, rightX]) {
+          const [px, pzW] = localToWorld(sx0, sz0, rotY, sx, pz);
+          const gy = getY(px, pzW);
+          const h = Math.max(2, deckY - 1.4 - gy);
+          const pier = new THREE.Mesh(new THREE.CylinderGeometry(1.0, 1.2, h + 0.5, 8), pierMat);
+          pier.position.set(sx, gy + h * 0.5 - 0.25, pz);
+          g.add(pier);
+          mapData.colliders.addPillar(px, pzW, 1.25, gy - 2, deckY - 0.5);
+        }
+      } else {
+        const gy = getY(wx, wz);
+        const h = Math.max(2, deckY - 1.0 - gy);
+        const pier = new THREE.Mesh(new THREE.CylinderGeometry(1.4, 1.8, h + 0.5, 8), pierMat);
+        pier.position.set(0, gy + h * 0.5 - 0.25, pz);
+        g.add(pier);
+        mapData.colliders.addPillar(wx, wz, 1.8, gy - 2, deckY - 0.5);
+      }
+    }
+
+    const stSign = createBillboardTexture('LRT RAPIDKL', label, '#0f172a', '#ffffff', '#22d3ee');
+    addGlowSign(g, stSign, 30, 6.8, -9.6, deckY + 2.8, 0, -Math.PI / 2, 0xffffff, neonMaterials);
+    addGlowSign(g, stSign, 30, 6.8, 9.6, deckY + 2.8, 0, Math.PI / 2, 0xffffff, neonMaterials);
+
+    group.add(g);
+  };
+
+  buildStation('lrt-ioi', 'IOI PUCHONG JAYA');
+  buildStation('lrt-pbp', 'PUSAT BANDAR PUCHONG');
+
+  // Animated 6-car RapidKL LRT train with station dwell pauses
+  {
     const cars: THREE.Group[] = [];
     const whiteMat = new THREE.MeshStandardMaterial({ color: 0xf4f6f9, roughness: 0.3, metalness: 0.25 });
     const redMat = new THREE.MeshStandardMaterial({ color: 0xe11d48, roughness: 0.35 });
@@ -733,7 +833,234 @@ export function buildLandmarks(mapData: WorldMapData): LandmarksHandle {
       cars.push(car);
     }
 
-    trains.push({ curve, length: totalLen, cars, progress: 0.45, dir: 1 });
+    trains.push({
+      curve: railCurve,
+      length: railTotalLen,
+      cars,
+      progress: 0.45,
+      dir: 1,
+      stationTs,
+      dwellTimer: 0,
+      lastStopIdx: -1,
+    });
+  }
+
+  // ------------------------------------------------------------------
+  // 8b. LANDMARK #11 — PLAZA TOL LDP (E11) CLEAR-SPAN TOLL PLAZA
+  // ------------------------------------------------------------------
+  const toll = LANDMARKS.find((l) => l.id === 'ldp-toll-plaza');
+  if (toll) {
+    const g = new THREE.Group();
+    const baseY = getY(toll.x, toll.z);
+    const rotY = 0.985;
+    g.position.set(toll.x, baseY, toll.z);
+    g.rotation.y = rotY;
+
+    const creamMat = new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.5, metalness: 0.12 });
+    const emeraldMat = new THREE.MeshStandardMaterial({
+      color: 0x059669,
+      emissive: new THREE.Color(0x10b981),
+      emissiveIntensity: 0.28,
+      roughness: 0.35,
+      metalness: 0.2,
+    });
+    const steelMat = new THREE.MeshStandardMaterial({ color: 0x475569, metalness: 0.65, roughness: 0.4 });
+    neonMaterials.push(emeraldMat);
+
+    const findClearTollColX = (dir: -1 | 1): number => {
+      for (let off = 22; off <= 36; off += 2) {
+        const [wx, wz] = localToWorld(toll.x, toll.z, rotY, off * dir, 0);
+        if (!mapData.roadIndex.isPointNearAnyRoad(wx, wz, 1.4)) {
+          return off * dir;
+        }
+      }
+      return 27 * dir;
+    };
+
+    const leftX = findClearTollColX(-1);
+    const rightX = findClearTollColX(1);
+    const canopySpan = rightX - leftX + 6;
+    const canopyMidX = (leftX + rightX) * 0.5;
+
+    // High clear-span canopy (bottom at y = 7.8m so every car passes freely underneath)
+    const canopy = new THREE.Mesh(new THREE.BoxGeometry(canopySpan, 1.8, 13.5), creamMat);
+    canopy.position.set(canopyMidX, 8.7, 0);
+    canopy.castShadow = true;
+    g.add(canopy);
+
+    const band = new THREE.Mesh(new THREE.BoxGeometry(canopySpan + 0.6, 0.75, 14.0), emeraldMat);
+    band.position.set(canopyMidX, 9.75, 0);
+    g.add(band);
+
+    for (const sx of [leftX, rightX]) {
+      for (const sz of [-4.2, 4.2]) {
+        const col = new THREE.Mesh(new THREE.CylinderGeometry(0.65, 0.85, 8.4, 8), steelMat);
+        col.position.set(sx, 4.2, sz);
+        col.castShadow = true;
+        g.add(col);
+        const [wx, wz] = localToWorld(toll.x, toll.z, rotY, sx, sz);
+        mapData.colliders.addPillar(wx, wz, 0.95, getY(wx, wz) - 1.5, baseY + 8.5);
+      }
+    }
+
+    const tollFascia = createBillboardTexture('PLAZA TOL PUCHONG', 'E11 LDP • PUCHONG', '#064e3b', '#ffffff', '#34d399');
+    addGlowSign(g, tollFascia, 34, 3.8, canopyMidX, 11.5, 6.95, 0, 0xffffff, neonMaterials);
+    addGlowSign(g, tollFascia, 34, 3.8, canopyMidX, 11.5, -6.95, Math.PI, 0xffffff, neonMaterials);
+
+    // 6 overhead Malaysian lane boards (RFID / SmartTAG / Touch 'n Go)
+    const laneConfigs: Array<[string, string, string]> = [
+      ['RFID', '#0284c7', '#38bdf8'],
+      ['RFID', '#0284c7', '#38bdf8'],
+      ['SmartTAG', '#ca8a04', '#facc15'],
+      ['SmartTAG', '#ca8a04', '#facc15'],
+      ["Touch 'n Go", '#1d4ed8', '#60a5fa'],
+      ["Touch 'n Go", '#1d4ed8', '#60a5fa'],
+    ];
+    laneConfigs.forEach(([label, bg, ac], idx) => {
+      const lx = canopyMidX + (idx - 2.5) * 6.8;
+      const laneTex = createBillboardTexture(label, `LORONG ${idx + 1}`, bg, '#ffffff', ac);
+      addGlowSign(g, laneTex, 5.4, 1.9, lx, 8.65, 7.05, 0, 0xffffff, neonMaterials);
+      addGlowSign(g, laneTex, 5.4, 1.9, lx, 8.65, -7.05, Math.PI, 0xffffff, neonMaterials);
+    });
+
+    group.add(g);
+  }
+
+  // ------------------------------------------------------------------
+  // 8c. PETRONAS & SHELL DRIVE-THROUGH PIT-STOPS (100% NOS Refill)
+  // ------------------------------------------------------------------
+  for (const pit of PIT_STOPS) {
+    const g = new THREE.Group();
+    const baseY = getY(pit.x, pit.z);
+    g.position.set(pit.x, baseY, pit.z);
+    g.rotation.y = pit.rotY;
+
+    const isPetronas = pit.brand === 'PETRONAS';
+    const primaryHex = isPetronas ? 0x00a19c : 0xdc2626;
+    const accentHex = isPetronas ? 0x2dd4bf : 0xfacc15;
+    const canopyMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.45, metalness: 0.15 });
+    const brandMat = new THREE.MeshStandardMaterial({
+      color: primaryHex,
+      emissive: new THREE.Color(accentHex),
+      emissiveIntensity: 0.35,
+      roughness: 0.32,
+    });
+    const pillarMat = new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.65, roughness: 0.4 });
+    neonMaterials.push(brandMat);
+
+    // 5.6m clear canopy over wide 12m center drive-through lane
+    const canopy = new THREE.Mesh(new THREE.BoxGeometry(19, 1.1, 22), canopyMat);
+    canopy.position.set(0, 6.15, 0);
+    canopy.castShadow = true;
+    g.add(canopy);
+
+    const fasciaBand = new THREE.Mesh(new THREE.BoxGeometry(19.6, 0.85, 22.6), brandMat);
+    fasciaBand.position.set(0, 6.45, 0);
+    g.add(fasciaBand);
+
+    // Glowing ground NOS refill chevron pad (flush, no collider)
+    const padMat = new THREE.MeshStandardMaterial({
+      color: accentHex,
+      emissive: new THREE.Color(accentHex),
+      emissiveIntensity: 0.75,
+      transparent: true,
+      opacity: 0.55,
+      roughness: 0.25,
+    });
+    neonMaterials.push(padMat);
+    const pad = new THREE.Mesh(new THREE.PlaneGeometry(8.5, 16), padMat);
+    pad.rotation.x = -Math.PI / 2;
+    pad.position.set(0, 0.12, 0);
+    g.add(pad);
+
+    // Outer corner pillars outside the 12m lane
+    for (const sx of [-8.2, 8.2]) {
+      for (const sz of [-8.5, 8.5]) {
+        const col = new THREE.Mesh(new THREE.CylinderGeometry(0.4, 0.48, 6.0, 8), pillarMat);
+        col.position.set(sx, 3.0, sz);
+        col.castShadow = true;
+        g.add(col);
+        const [wx, wz] = localToWorld(pit.x, pit.z, pit.rotY, sx, sz);
+        mapData.colliders.addPillar(wx, wz, 0.55, baseY - 1, baseY + 6.2);
+      }
+      // Side fuel islands safely outside ±7.2m
+      const island = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.35, 12), pillarMat);
+      island.position.set(sx, 0.18, 0);
+      g.add(island);
+      const pump = new THREE.Mesh(new THREE.BoxGeometry(1.0, 2.2, 1.3), brandMat);
+      pump.position.set(sx, 1.25, 0);
+      g.add(pump);
+    }
+
+    const pitTex = createBillboardTexture(
+      pit.brand,
+      'PIT-STOP • 100% NOS REFILL',
+      isPetronas ? '#004d4a' : '#7f1d1d',
+      '#ffffff',
+      isPetronas ? '#2dd4bf' : '#facc15'
+    );
+    addGlowSign(g, pitTex, 15, 2.5, 0, 7.6, 11.4, 0, 0xffffff, neonMaterials);
+    addGlowSign(g, pitTex, 15, 2.5, 0, 7.6, -11.4, Math.PI, 0xffffff, neonMaterials);
+    addGlowSign(g, pitTex, 15, 2.5, 9.9, 7.6, 0, Math.PI / 2, 0xffffff, neonMaterials);
+    addGlowSign(g, pitTex, 15, 2.5, -9.9, 7.6, 0, -Math.PI / 2, 0xffffff, neonMaterials);
+
+    group.add(g);
+  }
+
+  // ------------------------------------------------------------------
+  // 8d. DEDICATED HORIZON SHOWROOM TURNTABLE PAD (G Garage)
+  // ------------------------------------------------------------------
+  {
+    const g = new THREE.Group();
+    const baseY = getY(SHOWROOM_PAD.x, SHOWROOM_PAD.z);
+    g.position.set(SHOWROOM_PAD.x, baseY, SHOWROOM_PAD.z);
+    g.rotation.y = SHOWROOM_PAD.heading;
+
+    const slateMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.34, metalness: 0.45 });
+    const deck = new THREE.Mesh(new THREE.CylinderGeometry(10.5, 11.2, 0.22, 40), slateMat);
+    // Sit top surface flush with terrain (+0.02m) so tires never clip into the pad
+    deck.position.set(0, -0.09, 0);
+    deck.receiveShadow = true;
+    g.add(deck);
+
+    const ringMat = new THREE.MeshStandardMaterial({
+      color: 0xff6a14,
+      emissive: new THREE.Color(0xff6a14),
+      emissiveIntensity: 1.4,
+      roughness: 0.2,
+    });
+    neonMaterials.push(ringMat);
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(10.2, 0.14, 10, 48), ringMat);
+    ring.rotation.x = Math.PI / 2;
+    ring.position.set(0, 0.05, 0);
+    g.add(ring);
+
+    const innerRingMat = new THREE.MeshStandardMaterial({
+      color: 0x38bdf8,
+      emissive: new THREE.Color(0x38bdf8),
+      emissiveIntensity: 1.2,
+    });
+    neonMaterials.push(innerRingMat);
+    const innerRing = new THREE.Mesh(new THREE.TorusGeometry(6.8, 0.08, 8, 48), innerRingMat);
+    innerRing.rotation.x = Math.PI / 2;
+    innerRing.position.set(0, 0.04, 0);
+    g.add(innerRing);
+
+    // Backdrop Horizon Festival Truss Arch (behind the car, no colliders)
+    const trussMat = new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.72, roughness: 0.35 });
+    for (const sx of [-9.4, 9.4]) {
+      const leg = new THREE.Mesh(new THREE.BoxGeometry(0.65, 7.6, 0.65), trussMat);
+      leg.position.set(sx, 3.8, -8.8);
+      g.add(leg);
+    }
+    const crossbar = new THREE.Mesh(new THREE.BoxGeometry(19.6, 0.75, 0.75), trussMat);
+    crossbar.position.set(0, 7.5, -8.8);
+    g.add(crossbar);
+
+    const festTex = createBillboardTexture('PUCHONG HORIZON', 'FESTIVAL SHOWROOM • BANDAR PUCHONG JAYA', '#0f172a', '#ffffff', '#fb923c');
+    addGlowSign(g, festTex, 15.5, 2.8, 0, 7.6, -8.4, 0, 0xffffff, neonMaterials, true);
+
+    group.add(g);
   }
 
   // ------------------------------------------------------------------
@@ -1014,16 +1341,36 @@ export function buildLandmarks(mapData: WorldMapData): LandmarksHandle {
     group,
     neonMaterials,
     update(dt: number, nightFactor: number) {
-      // Animate RapidKL train
+      // Animate RapidKL train with realistic 2.6s station dwell pauses
       for (const tr of trains) {
-        const speed = 28;
-        tr.progress += (tr.dir * speed * dt) / tr.length;
-        if (tr.progress > 0.9) {
-          tr.progress = 0.9;
-          tr.dir = -1;
-        } else if (tr.progress < 0.1) {
-          tr.progress = 0.1;
-          tr.dir = 1;
+        if (tr.dwellTimer > 0) {
+          tr.dwellTimer = Math.max(0, tr.dwellTimer - dt);
+        } else {
+          const speed = 28;
+          const prevP = tr.progress;
+          tr.progress += (tr.dir * speed * dt) / tr.length;
+          if (tr.progress > 0.9) {
+            tr.progress = 0.9;
+            tr.dir = -1;
+            tr.lastStopIdx = -1;
+          } else if (tr.progress < 0.1) {
+            tr.progress = 0.1;
+            tr.dir = 1;
+            tr.lastStopIdx = -1;
+          }
+          // Check crossing any snapped LRT station
+          for (let si = 0; si < tr.stationTs.length; si++) {
+            if (si === tr.lastStopIdx) continue;
+            const stT = tr.stationTs[si];
+            const crossedForward = tr.dir === 1 && prevP < stT && tr.progress >= stT;
+            const crossedBackward = tr.dir === -1 && prevP > stT && tr.progress <= stT;
+            if (crossedForward || crossedBackward) {
+              tr.progress = stT;
+              tr.dwellTimer = 2.6;
+              tr.lastStopIdx = si;
+              break;
+            }
+          }
         }
         const carSpacing = 14.4 / tr.length;
         tr.cars.forEach((car, i) => {

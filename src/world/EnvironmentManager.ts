@@ -97,11 +97,15 @@ export class EnvironmentManager {
   private readonly scene: THREE.Scene;
   private readonly renderer: THREE.WebGLRenderer;
   private readonly world: WorldHandles;
+  private readonly pmrem: THREE.PMREMGenerator;
+  private envRT: THREE.WebGLRenderTarget | null = null;
 
   constructor(scene: THREE.Scene, renderer: THREE.WebGLRenderer, world: WorldHandles) {
     this.scene = scene;
     this.renderer = renderer;
     this.world = world;
+    this.pmrem = new THREE.PMREMGenerator(renderer);
+    this.pmrem.compileEquirectangularShader();
 
     this.fog = new THREE.FogExp2(0xd98064, 0.00052);
     scene.fog = this.fog;
@@ -235,6 +239,15 @@ export class EnvironmentManager {
     this.skyUniforms.uSunDir.value.set(...p.sunDir).normalize();
     this.skyUniforms.uSunColor.value.set(p.sunColor).multiplyScalar(isOvercast ? 0.25 : 1);
 
+    this.rebuildEnvironmentMap(
+      zenith,
+      horizon,
+      new THREE.Color(p.hemiGround),
+      this.skyUniforms.uSunDir.value,
+      new THREE.Color(p.sunColor),
+      isOvercast
+    );
+
     this.fog.color.copy(fogCol);
     this.fog.density = p.fogDensity * (isRain ? 1.85 : isOvercast ? 1.25 : 1.0);
     this.scene.background = fogCol;
@@ -262,6 +275,75 @@ export class EnvironmentManager {
     this.world.waterMaterial.roughness = isRain ? 0.06 : 0.14;
 
     this.rainPoints.visible = isRain;
+  }
+
+  private rebuildEnvironmentMap(
+    zenith: THREE.Color,
+    horizon: THREE.Color,
+    ground: THREE.Color,
+    sunDir: THREE.Vector3,
+    sunCol: THREE.Color,
+    isOvercast: boolean
+  ): void {
+    const envScene = new THREE.Scene();
+    const envGeo = new THREE.SphereGeometry(40, 24, 16);
+    const envMat = new THREE.ShaderMaterial({
+      side: THREE.BackSide,
+      uniforms: {
+        uZenith: { value: zenith.clone() },
+        uHorizon: { value: horizon.clone() },
+        uGround: { value: ground.clone().multiplyScalar(0.95) },
+        uSunDir: { value: sunDir.clone().normalize() },
+        uSunCol: { value: sunCol.clone() },
+        uOvercast: { value: isOvercast ? 1.0 : 0.0 },
+      },
+      vertexShader: `
+        varying vec3 vDir;
+        void main() {
+          vDir = normalize(position);
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        uniform vec3 uZenith;
+        uniform vec3 uHorizon;
+        uniform vec3 uGround;
+        uniform vec3 uSunDir;
+        uniform vec3 uSunCol;
+        uniform float uOvercast;
+        varying vec3 vDir;
+        void main() {
+          vec3 d = normalize(vDir);
+          vec3 col;
+          if (d.y >= 0.0) {
+            float t = pow(d.y, 0.52);
+            col = mix(uHorizon * 1.15, uZenith, t);
+            // Soft overhead sky-studio reflection band for crisp automotive clearcoat highlights
+            float band = exp(-pow((d.y - 0.14) * 5.0, 2.0)) * 0.22;
+            col += vec3(band);
+          } else {
+            col = mix(uHorizon * 0.55, uGround, pow(min(1.0, -d.y * 2.5), 0.7));
+          }
+          float sunDot = max(dot(d, uSunDir), 0.0);
+          float sunGlow = mix(pow(sunDot, 16.0) * 0.8 + pow(sunDot, 120.0) * 3.0, pow(sunDot, 6.0) * 0.25, uOvercast);
+          col += uSunCol * sunGlow;
+          gl_FragColor = vec4(col, 1.0);
+        }
+      `,
+    });
+    const dome = new THREE.Mesh(envGeo, envMat);
+    envScene.add(dome);
+
+    const nextRT = this.pmrem.fromScene(envScene, 0.025);
+    if (this.envRT) {
+      this.envRT.dispose();
+    }
+    this.envRT = nextRT;
+    this.scene.environment = nextRT.texture;
+    this.scene.environmentIntensity = isOvercast ? 0.55 : 0.78;
+
+    envGeo.dispose();
+    envMat.dispose();
   }
 
   public update(dt: number, targetX: number, targetY: number, targetZ: number): void {
