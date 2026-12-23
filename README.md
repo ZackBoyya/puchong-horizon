@@ -2,6 +2,16 @@
 
 A 3D open-world driving game built with **Three.js**, **TypeScript**, and **Vite**, recreating **Bandar Puchong Jaya, Selangor, Malaysia** using real OpenStreetMap road networks and elevation data.
 
+![Puchong Horizon — E11 LDP Highway & IOI Mall at Sunset](./docs/screenshots/hero-ldp-sunset.png)
+
+## Screenshots
+
+| Showroom Garage (360° Turntable) | Plaza Tol LDP (E11) |
+| :---: | :---: |
+| ![Showroom Garage — Perodua Myvi GT on Turntable Pad](./docs/screenshots/garage-showroom.png) | ![Plaza Tol LDP (E11) — Multi-Lane Clear-Span Toll Plaza](./docs/screenshots/plaza-tol-ldp.png) |
+| **LRT IOI Puchong Jaya (Sri Petaling Line)** | **Interactive World Map & Fast Travel** |
+| ![LRT IOI Puchong Jaya — RapidKL Elevated Station](./docs/screenshots/lrt-ioi-station.png) | ![Interactive World Map — Bandar Puchong Jaya OSM Network](./docs/screenshots/world-map.png) |
+
 ## Highlights
 
 - **Real Puchong Jaya World**: Driven by OpenStreetMap roads, flyovers, elevation grid, and spatially chunked world rendering (`650m` chunks).
